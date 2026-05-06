@@ -1,108 +1,207 @@
 #include "wireless.h"
-#include "pid_controller.h"
 
-/* Protocol: [0xAA][cmd_type][data...][checksum]
- * cmd_type:
- *   0x01: Set target coordinate [X_H][X_L][Y_H][Y_L] (int16, cm)
- *   0x02: Stop
- *   0x03: Return to origin
- *   0x04: Start auto cruise
- */
+#define WIRELESS_FRAME_HEADER       0xAAU
+#define WIRELESS_FRAME_MAX_LEN      40U
 
-#define WIRELESS_FRAME_MAX_LEN  16
-#define WIRELESS_FRAME_HEADER   0xAA
+static volatile uint8_t g_frame_ready = 0U;
+static volatile uint8_t g_frame_length = 0U;
+static uint8_t g_frame_buffer[WIRELESS_FRAME_MAX_LEN];
+static uint8_t g_rx_buffer[WIRELESS_FRAME_MAX_LEN];
+static uint8_t g_rx_index = 0U;
+static uint8_t g_expected_total = 0U;
+static NavCommand g_pending_command;
 
-static WirelessCmd_t g_wireless_cmd;
-static uint8_t rx_buf[WIRELESS_FRAME_MAX_LEN];
-static uint8_t rx_len = 0;
-static uint8_t rx_state = 0;  /* 0=waiting header, 1=receiving data */
-
-static uint8_t expected_len(uint8_t cmd_type)
+static uint8_t wireless_checksum_ok(const uint8_t *frame, uint8_t total_length)
 {
-    switch(cmd_type) {
-        case 0x01: return 7;  /* header + cmd + X_H + X_L + Y_H + Y_L + checksum */
-        case 0x02: return 4;  /* header + cmd + 0 + checksum */
-        case 0x03: return 4;
-        case 0x04: return 4;
-        default: return 0;
+    uint8_t index;
+    uint8_t checksum = 0U;
+
+    for (index = 0U; index < (uint8_t)(total_length - 1U); ++index)
+    {
+        checksum = (uint8_t)(checksum + frame[index]);
     }
+
+    return (checksum == frame[total_length - 1U]) ? 1U : 0U;
+}
+
+static void wireless_reset_rx(void)
+{
+    g_rx_index = 0U;
+    g_expected_total = 0U;
+}
+
+static void wireless_set_single_route(NavCommand *command, float x_m, float y_m, uint32_t now_ms, NavCommandType type)
+{
+    command->type = type;
+    command->route.points[0].x_m = x_m;
+    command->route.points[0].y_m = y_m;
+    command->route.count = 1U;
+    command->route.index = 0U;
+    command->route.active = 1U;
+    command->route.updated_at_ms = now_ms;
+    command->valid = 1U;
+    command->rx_time_ms = now_ms;
 }
 
 void wireless_init(void)
 {
-    g_wireless_cmd.cmd_type = 0;
-    g_wireless_cmd.target_x = 0.0f;
-    g_wireless_cmd.target_y = 0.0f;
-    g_wireless_cmd.valid = 0;
-    rx_state = 0;
-    rx_len = 0;
+    g_frame_ready = 0U;
+    g_frame_length = 0U;
+    wireless_reset_rx();
+
+    g_pending_command.type = NAV_CMD_NONE;
+    g_pending_command.route.count = 0U;
+    g_pending_command.route.index = 0U;
+    g_pending_command.route.active = 0U;
+    g_pending_command.route.updated_at_ms = 0U;
+    g_pending_command.valid = 0U;
+    g_pending_command.rx_time_ms = 0U;
 }
 
-/* Called from UART4 IRQ handler for each received byte */
 void wireless_rx_byte(uint8_t data)
 {
-    if (rx_state == 0) {
-        if (data == WIRELESS_FRAME_HEADER) {
-            rx_buf[0] = data;
-            rx_len = 1;
-            rx_state = 1;
+    if (g_rx_index == 0U)
+    {
+        if (data == WIRELESS_FRAME_HEADER)
+        {
+            g_rx_buffer[g_rx_index++] = data;
         }
-    } else {
-        if (rx_len < WIRELESS_FRAME_MAX_LEN) {
-            rx_buf[rx_len] = data;
-            rx_len++;
-        } else {
-            rx_state = 0;
-            rx_len = 0;
+        return;
+    }
+
+    if (g_rx_index == 1U)
+    {
+        if ((data < 2U) || ((uint8_t)(data + 2U) > WIRELESS_FRAME_MAX_LEN))
+        {
+            wireless_reset_rx();
             return;
         }
 
-        uint8_t exp = expected_len(rx_buf[1]);
-        if (exp > 0 && rx_len >= exp) {
-            /* Verify checksum */
-            uint8_t sum = 0;
-            for (uint8_t i = 0; i < exp - 1; i++)
-                sum += rx_buf[i];
-            if (sum == rx_buf[exp - 1]) {
-                /* Parse command */
-                g_wireless_cmd.cmd_type = rx_buf[1];
-                switch(rx_buf[1]) {
-                    case 0x01: {
-                        int16_t cx = (int16_t)((rx_buf[2] << 8) | rx_buf[3]);
-                        int16_t cy = (int16_t)((rx_buf[4] << 8) | rx_buf[5]);
-                        g_wireless_cmd.target_x = cx / 100.0f;
-                        g_wireless_cmd.target_y = cy / 100.0f;
-                        g_wireless_cmd.valid = 1;
-                        break;
-                    }
-                    case 0x02:
-                        g_wireless_cmd.valid = 0;
-                        break;
-                    case 0x03:
-                        g_wireless_cmd.target_x = 0.0f;
-                        g_wireless_cmd.target_y = 0.0f;
-                        g_wireless_cmd.valid = 1;
-                        break;
-                    case 0x04:
-                        g_wireless_cmd.valid = 1;
-                        break;
-                }
+        g_rx_buffer[g_rx_index++] = data;
+        g_expected_total = (uint8_t)(data + 2U);
+        return;
+    }
+
+    if (g_rx_index < WIRELESS_FRAME_MAX_LEN)
+    {
+        g_rx_buffer[g_rx_index++] = data;
+    }
+    else
+    {
+        wireless_reset_rx();
+        return;
+    }
+
+    if ((g_expected_total != 0U) && (g_rx_index >= g_expected_total))
+    {
+        if (!g_frame_ready && wireless_checksum_ok(g_rx_buffer, g_expected_total))
+        {
+            uint8_t index;
+
+            for (index = 0U; index < g_expected_total; ++index)
+            {
+                g_frame_buffer[index] = g_rx_buffer[index];
             }
-            rx_state = 0;
-            rx_len = 0;
+            g_frame_length = g_expected_total;
+            g_frame_ready = 1U;
+        }
+
+        wireless_reset_rx();
+    }
+}
+
+void wireless_process(uint32_t now_ms)
+{
+    uint8_t local_frame[WIRELESS_FRAME_MAX_LEN];
+    uint8_t frame_length;
+    uint8_t length_field;
+    uint8_t command_id;
+    uint8_t index;
+
+    if (!g_frame_ready)
+    {
+        return;
+    }
+
+    INTX_DISABLE();
+    frame_length = g_frame_length;
+    for (index = 0U; index < frame_length; ++index)
+    {
+        local_frame[index] = g_frame_buffer[index];
+    }
+    g_frame_ready = 0U;
+    g_frame_length = 0U;
+    INTX_ENABLE();
+
+    if ((frame_length < 4U) || (local_frame[0] != WIRELESS_FRAME_HEADER))
+    {
+        return;
+    }
+
+    length_field = local_frame[1];
+    command_id = local_frame[2];
+
+    g_pending_command.valid = 0U;
+    g_pending_command.route.count = 0U;
+    g_pending_command.route.index = 0U;
+    g_pending_command.route.active = 0U;
+    g_pending_command.route.updated_at_ms = 0U;
+    g_pending_command.rx_time_ms = now_ms;
+    g_pending_command.type = NAV_CMD_NONE;
+
+    if ((command_id == NAV_CMD_SET_TARGET) && (length_field == 6U))
+    {
+        int16_t x_cm = (int16_t)(((uint16_t)local_frame[3] << 8) | local_frame[4]);
+        int16_t y_cm = (int16_t)(((uint16_t)local_frame[5] << 8) | local_frame[6]);
+        wireless_set_single_route(&g_pending_command, ((float)x_cm) / 100.0f, ((float)y_cm) / 100.0f, now_ms, NAV_CMD_SET_TARGET);
+    }
+    else if ((command_id == NAV_CMD_EMERGENCY_STOP) && (length_field == 2U))
+    {
+        g_pending_command.type = NAV_CMD_EMERGENCY_STOP;
+        g_pending_command.valid = 1U;
+    }
+    else if ((command_id == NAV_CMD_RETURN_ORIGIN) && (length_field == 2U))
+    {
+        wireless_set_single_route(&g_pending_command, 0.0f, 0.0f, now_ms, NAV_CMD_RETURN_ORIGIN);
+    }
+    else if ((command_id == NAV_CMD_SET_ROUTE) && (length_field >= 7U))
+    {
+        uint8_t point_count = local_frame[3];
+        uint8_t expected_length = (uint8_t)(3U + (4U * point_count));
+
+        if ((point_count != 0U) && (point_count <= MISSION_MAX_WAYPOINTS) && (length_field == expected_length))
+        {
+            g_pending_command.type = NAV_CMD_SET_ROUTE;
+            g_pending_command.route.count = point_count;
+            g_pending_command.route.index = 0U;
+            g_pending_command.route.active = 1U;
+            g_pending_command.route.updated_at_ms = now_ms;
+            g_pending_command.valid = 1U;
+
+            for (index = 0U; index < point_count; ++index)
+            {
+                uint8_t offset = (uint8_t)(4U + (index * 4U));
+                int16_t x_cm = (int16_t)(((uint16_t)local_frame[offset] << 8) | local_frame[offset + 1U]);
+                int16_t y_cm = (int16_t)(((uint16_t)local_frame[offset + 2U] << 8) | local_frame[offset + 3U]);
+
+                g_pending_command.route.points[index].x_m = ((float)x_cm) / 100.0f;
+                g_pending_command.route.points[index].y_m = ((float)y_cm) / 100.0f;
+            }
         }
     }
 }
 
-/* Called from main loop */
-void wireless_process(void)
+uint8_t wireless_fetch_command(NavCommand *command)
 {
-    if (g_wireless_cmd.valid) {
-        motion_control_set_target(g_wireless_cmd.target_x, g_wireless_cmd.target_y);
+    if ((command == 0) || !g_pending_command.valid)
+    {
+        return 0U;
     }
-}
 
-WirelessCmd_t* wireless_get_cmd(void)
-{
-    return &g_wireless_cmd;
+    INTX_DISABLE();
+    *command = g_pending_command;
+    g_pending_command.valid = 0U;
+    INTX_ENABLE();
+
+    return 1U;
 }

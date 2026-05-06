@@ -1,52 +1,48 @@
 #include "sensor_data.h"
-#include "gy95.h"
+
 #include "adc.h"
-#include "delay.h"
+#include "gy95.h"
 
-/* Global sensor data */
-SensorData_t g_sensor_data;
+#define SENSOR_ADC_PERIOD_MS     50U
 
-static uint32_t last_sensor_time = 0;
-#define SENSOR_INTERVAL_MS  10  /* 100Hz sensor sampling */
+static SensorData_t g_sensor_data;
+static uint32_t g_last_adc_ms = 0U;
 
 void sensor_data_init(void)
 {
-    g_sensor_data.gas_adc_value = 0;
-    g_sensor_data.gas_concentration = 0.0f;
-
-    g_sensor_data.yaw = 0.0f;
-    g_sensor_data.pitch = 0.0f;
-    g_sensor_data.roll = 0.0f;
-
-    g_sensor_data.uwb_x = 0.0f;
-    g_sensor_data.uwb_y = 0.0f;
-    g_sensor_data.uwb_z = 0.0f;
-    g_sensor_data.uwb_valid = 0;
-
-    g_sensor_data.sensor_ready = 0;
-    g_sensor_data.timestamp = 0;
+    g_sensor_data.gas_adc_value = 0U;
+    g_sensor_data.yaw_deg = 0.0f;
+    g_sensor_data.raw_yaw_deg = 0.0f;
+    g_sensor_data.yaw_valid = 0U;
+    g_sensor_data.update_time_ms = 0U;
+    g_last_adc_ms = 0U;
 }
 
-void sensor_data_update(void)
+void sensor_process(uint32_t now_ms)
 {
-    static uint32_t tick_count = 0;
-    tick_count++;
-    g_sensor_data.timestamp = tick_count;
+    Gy95Data_t gy95_data;
+
+    gy95_poll(now_ms);
+    if (gy95_get_data(&gy95_data))
+    {
+        g_sensor_data.yaw_deg = gy95_data.relative_yaw_deg;
+        g_sensor_data.raw_yaw_deg = gy95_data.raw_yaw_deg;
+        g_sensor_data.yaw_valid = gy95_data.ready && !gy95_data.fault;
+        g_sensor_data.update_time_ms = now_ms;
+    }
+    else
+    {
+        g_sensor_data.yaw_valid = 0U;
+    }
+
+    if ((g_last_adc_ms == 0U) || ((now_ms - g_last_adc_ms) >= SENSOR_ADC_PERIOD_MS))
+    {
+        g_sensor_data.gas_adc_value = Get_Adc_Average(1, 8);
+        g_last_adc_ms = now_ms;
+    }
 }
 
-/* Called from main loop — reads gyroscope and ADC */
-void sensor_process(void)
+const SensorData_t *sensor_data_get(void)
 {
-    uint32_t now = millis();
-    if (now - last_sensor_time < SENSOR_INTERVAL_MS)
-        return;
-    last_sensor_time = now;
-
-    /* Read gyroscope yaw */
-    g_sensor_data.yaw = GY95_now();
-
-    /* Read gas sensor ADC */
-    g_sensor_data.gas_adc_value = Get_Adc_Average(1, 10);
-
-    sensor_data_update();
+    return &g_sensor_data;
 }

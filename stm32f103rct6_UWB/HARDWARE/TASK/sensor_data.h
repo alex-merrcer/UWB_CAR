@@ -3,31 +3,17 @@
 
 #include "sys.h"
 
-typedef struct {
-    /* Gas sensor data */
+typedef struct
+{
     uint16_t gas_adc_value;
-    float gas_concentration;
-
-    /* Gyroscope data */
-    float yaw;
-    float pitch;
-    float roll;
-
-    /* UWB position data */
-    float uwb_x;
-    float uwb_y;
-    float uwb_z;
-    uint8_t uwb_valid;
-
-    /* System state */
-    uint8_t sensor_ready;
-    uint32_t timestamp;
+    float yaw_deg;
+    float raw_yaw_deg;
+    uint8_t yaw_valid;
+    uint32_t update_time_ms;
 } SensorData_t;
 
-extern SensorData_t g_sensor_data;
-
 void sensor_data_init(void);
-void sensor_data_update(void);
-void sensor_process(void);
+void sensor_process(uint32_t now_ms);
+const SensorData_t *sensor_data_get(void);
 
 #endif

@@ -27,11 +27,11 @@ int main(void)
     /* NVIC priority group */
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
 
-    /* SysTick: 1ms interrupt */
+    /* SysTick is the only 1ms system time base. */
     SysTick_Config(SystemCoreClock / 1000);
 
-    /* Delay init */
-    delay_init(168);
+    /* Delay init uses DWT and does not touch SysTick. */
+    delay_init((u8)(SystemCoreClock / 1000000U));
 
     /* Peripheral init */
     GPIO_Configuration();

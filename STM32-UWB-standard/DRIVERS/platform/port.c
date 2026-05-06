@@ -3,9 +3,104 @@
 #include "delay.h"
 
 static volatile uint32_t signalResetDone;
+static uint8_t decaIrqConfigured = 0;
 
 /* Global tick counter - incremented in SysTick_Handler */
 extern volatile uint32_t uwTick;
+
+static void port_setup_deca_irq_line(void)
+{
+    EXTI_InitTypeDef EXTI_InitStructure;
+    NVIC_InitTypeDef NVIC_InitStructure;
+
+    if (decaIrqConfigured)
+    {
+        return;
+    }
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+    SYSCFG_EXTILineConfig(EXTI_PortSourceGPIOB, EXTI_PinSource5);
+
+    EXTI_ClearITPendingBit(EXTI_Line5);
+    EXTI_StructInit(&EXTI_InitStructure);
+    EXTI_InitStructure.EXTI_Line = EXTI_Line5;
+    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
+    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
+    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
+    EXTI_Init(&EXTI_InitStructure);
+
+    NVIC_InitStructure.NVIC_IRQChannel = DECAIRQ_EXTI_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
+    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&NVIC_InitStructure);
+    NVIC_DisableIRQ(DECAIRQ_EXTI_IRQn);
+    NVIC_ClearPendingIRQ(DECAIRQ_EXTI_IRQn);
+
+    decaIrqConfigured = 1;
+}
+
+static void port_setup_dw1000_reset_irq(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    EXTI_InitTypeDef EXTI_InitStructure;
+    NVIC_InitTypeDef NVIC_InitStructure;
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+
+    GPIO_InitStructure.GPIO_Pin = DW_RESET_Pin;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN;
+    GPIO_InitStructure.GPIO_OType = GPIO_OType_OD;
+    GPIO_InitStructure.GPIO_PuPd = GPIO_PuPd_NOPULL;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
+    GPIO_Init(DW_RESET_GPIO_Port, &GPIO_InitStructure);
+
+    SYSCFG_EXTILineConfig(EXTI_PortSourceGPIOA, EXTI_PinSource0);
+    EXTI_ClearITPendingBit(EXTI_Line0);
+    EXTI_StructInit(&EXTI_InitStructure);
+    EXTI_InitStructure.EXTI_Line = EXTI_Line0;
+    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
+    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
+    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
+    EXTI_Init(&EXTI_InitStructure);
+
+    NVIC_InitStructure.NVIC_IRQChannel = EXTI0_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 1;
+    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&NVIC_InitStructure);
+    NVIC_ClearPendingIRQ(EXTI0_IRQn);
+}
+
+static void port_release_dw1000_reset_pin(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    EXTI_InitTypeDef EXTI_InitStructure;
+    NVIC_InitTypeDef NVIC_InitStructure;
+
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 1;
+    NVIC_InitStructure.NVIC_IRQChannel = EXTI0_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannelCmd = DISABLE;
+    NVIC_Init(&NVIC_InitStructure);
+    NVIC_ClearPendingIRQ(EXTI0_IRQn);
+
+    EXTI_ClearITPendingBit(EXTI_Line0);
+    EXTI_StructInit(&EXTI_InitStructure);
+    EXTI_InitStructure.EXTI_Line = EXTI_Line0;
+    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
+    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
+    EXTI_InitStructure.EXTI_LineCmd = DISABLE;
+    EXTI_Init(&EXTI_InitStructure);
+
+    GPIO_InitStructure.GPIO_Pin = DW_RESET_Pin;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_OUT;
+    GPIO_InitStructure.GPIO_OType = GPIO_OType_OD;
+    GPIO_InitStructure.GPIO_PuPd = GPIO_PuPd_NOPULL;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(DW_RESET_GPIO_Port, &GPIO_InitStructure);
+    GPIO_SetBits(DW_RESET_GPIO_Port, DW_RESET_Pin);
+}
 
 unsigned long portGetTickCnt(void)
 {
@@ -19,13 +114,7 @@ void Sleep(uint32_t x)
 
 int usleep(unsigned long usec)
 {
-    int i, j;
-    for (i = 0; i < usec; i++)
-        for (j = 0; j < 2; j++)
-        {
-            __NOP();
-            __NOP();
-        }
+    delay_us((u32)usec);
     return 0;
 }
 
@@ -63,43 +152,19 @@ void reset_DW1000(void)
 
 void setup_DW1000RSTnIRQ(int enable)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
-    EXTI_InitTypeDef EXTI_InitStructure;
-    NVIC_InitTypeDef NVIC_InitStructure;
-
     if (enable)
     {
-        /* Configure PA0 as EXTI rising edge */
-        RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
-        SYSCFG_EXTILineConfig(EXTI_PortSourceGPIOA, EXTI_PinSource0);
-
-        EXTI_InitStructure.EXTI_Line = EXTI_Line0;
-        EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-        EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-        EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-        EXTI_Init(&EXTI_InitStructure);
-
-        NVIC_InitStructure.NVIC_IRQChannel = EXTI0_IRQn;
-        NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
-        NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
-        NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-        NVIC_Init(&NVIC_InitStructure);
+        port_setup_dw1000_reset_irq();
     }
     else
     {
-        NVIC_InitStructure.NVIC_IRQChannel = EXTI0_IRQn;
-        NVIC_InitStructure.NVIC_IRQChannelCmd = DISABLE;
-        NVIC_Init(&NVIC_InitStructure);
-
-        /* Configure as open-drain output */
-        GPIO_InitStructure.GPIO_Pin = DW_RESET_Pin;
-        GPIO_InitStructure.GPIO_Mode = GPIO_Mode_OUT;
-        GPIO_InitStructure.GPIO_OType = GPIO_OType_OD;
-        GPIO_InitStructure.GPIO_PuPd = GPIO_PuPd_NOPULL;
-        GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-        GPIO_Init(DW_RESET_GPIO_Port, &GPIO_InitStructure);
-        GPIO_SetBits(DW_RESET_GPIO_Port, DW_RESET_Pin);
+        port_release_dw1000_reset_pin();
     }
+}
+
+void process_dwRSTn_irq(void)
+{
+    signalResetDone = 1;
 }
 
 int switch_is_on(uint16_t GPIOpin)
@@ -156,11 +221,17 @@ void process_deca_irq(void)
 
 void port_DisableEXT_IRQ(void)
 {
+    port_setup_deca_irq_line();
+    EXTI_ClearITPendingBit(EXTI_Line5);
+    NVIC_ClearPendingIRQ(DECAIRQ_EXTI_IRQn);
     NVIC_DisableIRQ(DECAIRQ_EXTI_IRQn);
 }
 
 void port_EnableEXT_IRQ(void)
 {
+    port_setup_deca_irq_line();
+    EXTI_ClearITPendingBit(EXTI_Line5);
+    NVIC_ClearPendingIRQ(DECAIRQ_EXTI_IRQn);
     NVIC_EnableIRQ(DECAIRQ_EXTI_IRQn);
 }
 
@@ -179,8 +250,8 @@ void EXTI0_IRQHandler(void)
 {
     if (EXTI_GetITStatus(EXTI_Line0) != RESET)
     {
-        signalResetDone = 1;
         EXTI_ClearITPendingBit(EXTI_Line0);
+        process_dwRSTn_irq();
     }
 }
 
@@ -189,7 +260,7 @@ void EXTI9_5_IRQHandler(void)
 {
     if (EXTI_GetITStatus(EXTI_Line5) != RESET)
     {
-        process_deca_irq();
         EXTI_ClearITPendingBit(EXTI_Line5);
+        process_deca_irq();
     }
 }

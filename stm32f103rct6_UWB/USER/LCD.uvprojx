@@ -337,7 +337,7 @@
               <MiscControls></MiscControls>
               <Define>USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\STM32F10x_FWLib\inc;..\USER;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\HARDWARE\TASK;..\HARDWARE\ADC;..\HARDWARE\GY95T;..\HARDWARE\receive;..\HARDWARE\usart2;..\HARDWARE\CAN;..\HARDWARE\STEPPER;..\HARDWARE\WIRELESS;..\SYSTEM\fifo</IncludePath>
+              <IncludePath>..\CORE;..\STM32F10x_FWLib\inc;..\USER;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\HARDWARE\TASK;..\HARDWARE\ADC;..\HARDWARE\GY95T;..\HARDWARE\usart2;..\HARDWARE\CAN;..\HARDWARE\STEPPER;..\HARDWARE\WIRELESS;..\SYSTEM\fifo</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -412,11 +412,6 @@
               <FilePath>..\HARDWARE\GY95T\gy95.c</FilePath>
             </File>
             <File>
-              <FileName>receive.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\HARDWARE\receive\receive.c</FilePath>
-            </File>
-            <File>
               <FileName>usart2.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\HARDWARE\usart2\usart2.c</FilePath>
@@ -437,14 +432,14 @@
               <FilePath>..\HARDWARE\CAN\uwb_can.c</FilePath>
             </File>
             <File>
-              <FileName>kalman_filter.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\HARDWARE\TASK\kalman_filter.c</FilePath>
-            </File>
-            <File>
               <FileName>pid_controller.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\HARDWARE\TASK\pid_controller.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_config.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\app_config.c</FilePath>
             </File>
             <File>
               <FileName>sensor_data.c</FileName>
@@ -452,9 +447,34 @@
               <FilePath>..\HARDWARE\TASK\sensor_data.c</FilePath>
             </File>
             <File>
-              <FileName>uwb_driver.c</FileName>
+              <FileName>pose_estimator.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\HARDWARE\TASK\uwb_driver.c</FilePath>
+              <FilePath>..\HARDWARE\TASK\pose_estimator.c</FilePath>
+            </File>
+            <File>
+              <FileName>mission_manager.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\mission_manager.c</FilePath>
+            </File>
+            <File>
+              <FileName>navigator.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\navigator.c</FilePath>
+            </File>
+            <File>
+              <FileName>safety_manager.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\safety_manager.c</FilePath>
+            </File>
+            <File>
+              <FileName>encoder_feedback.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\encoder_feedback.c</FilePath>
+            </File>
+            <File>
+              <FileName>telemetry.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\telemetry.c</FilePath>
             </File>
             <File>
               <FileName>stepper.c</FileName>

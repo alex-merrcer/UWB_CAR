@@ -23,6 +23,7 @@
 uint32 inittestapplication(uint8 s1switch);
 
 volatile uint8_t s1switch = 0;
+static uint8_t g_uwb_can_seq = 0;
 uint8_t instance_devaddr = 0;
 uint8_t dr_mode = 0;
 uint8_t tagaddr, ancaddr;
@@ -352,7 +353,7 @@ int dw_main(void)
 
                 int result = 0;
                 vec3d anchorArray[4];
-                vec3d report;
+                vec3d report = {0};
 
                 if ((instance_mode == TAG) && (!((MAX_TAG_110K == 1) || (MAX_TAG_68M == 1))))
                 {
@@ -391,17 +392,23 @@ int dw_main(void)
                     can_buf[7] = ANC_DIST[3] & 0xFF;
                     CAN1_SendData(CAN_ID_UWB_DIST, can_buf, 8);
 
-                    /* Frame 2: location x, y as int16 (cm) */
+                    /* Frame 2: location x, y as int16 (cm), byte6 flags, byte7 seq */
                     can_buf[0] = taddr;
                     can_buf[1] = valid;
-                    int16_t loc_x = (int16_t)(report.x * 100);
-                    int16_t loc_y = (int16_t)(report.y * 100);
+                    int16_t loc_x = 0;
+                    int16_t loc_y = 0;
+                    uint8_t solve_ok = (result > 0) ? 1 : 0;
+                    if (solve_ok)
+                    {
+                        loc_x = (int16_t)(report.x * 100);
+                        loc_y = (int16_t)(report.y * 100);
+                    }
                     can_buf[2] = (loc_x >> 8) & 0xFF;
                     can_buf[3] = loc_x & 0xFF;
                     can_buf[4] = (loc_y >> 8) & 0xFF;
                     can_buf[5] = loc_y & 0xFF;
-                    can_buf[6] = (result > 0) ? 1 : 0;
-                    can_buf[7] = 0;
+                    can_buf[6] = solve_ok;
+                    can_buf[7] = g_uwb_can_seq++;
                     CAN1_SendData(CAN_ID_UWB_LOC, can_buf, 8);
                 }
 #endif
