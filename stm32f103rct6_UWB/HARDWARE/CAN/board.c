@@ -1,122 +1,104 @@
 #include "board.h"
 
-/**********************************************************
-*** ZDT_X42_V2.0�����ջ���������
-*** ��д���ߣ�ZHANGDATOU
-*** ����֧�֣��Ŵ�ͷ�ջ��ŷ�
-*** �Ա����̣�https://zhangdatou.taobao.com
-*** CSDN���ͣ�http s://blog.csdn.net/zhangdatou666
-*** qq����Ⱥ��262438510
-**********************************************************/
-
 /**
-	* @brief   ����NVIC������
-	* @param   ��
-	* @retval  ��
-	*/
+ * @file board.c
+ * @brief 板级初始化实现。
+ *
+ * 该文件把控制端启动时真正依赖的底层初始化集中在一起，
+ * 让 `main.c` 只关注系统级流程，而不直接操作外设细节。
+ */
+
 void nvic_init(void)
-{	
-	// 4bit��ռ���ȼ�λ
-	NVIC_PriorityGroupConfig(NVIC_PriorityGroup_4);
-	NVIC_InitTypeDef NVIC_InitStructure;
-	NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-	NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
-	NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 0;
-	NVIC_InitStructure.NVIC_IRQChannel = USB_LP_CAN1_RX0_IRQn;
-	NVIC_Init(&NVIC_InitStructure);
+{
+    NVIC_InitTypeDef nvic_init_structure;
+
+    /* 整个工程统一采用 4 位抢占优先级分组。 */
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_4);
+
+    /* 使能 CAN1 RX0 中断，用于接收定位数据帧。 */
+    nvic_init_structure.NVIC_IRQChannel = USB_LP_CAN1_RX0_IRQn;
+    nvic_init_structure.NVIC_IRQChannelPreemptionPriority = 0;
+    nvic_init_structure.NVIC_IRQChannelSubPriority = 0;
+    nvic_init_structure.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&nvic_init_structure);
 }
 
-/**
-	*	@brief		����ʱ�ӳ�ʼ��
-	*	@param		��
-	*	@retval		��
-	*/
 void clock_init(void)
 {
-	// ʹ��GPIOA��GPIOB��AFIO����ʱ��
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
+    /* 打开 GPIOA/GPIOB/AFIO 时钟，为 CAN 管脚复用做准备。 */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
 
-	// ʹ��CAN1����ʱ��
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
+    /* 打开 CAN1 外设时钟。 */
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_CAN1, ENABLE);
 
-	// ����JTAG
-	GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
+    /* 关闭 JTAG，仅保留 SWD，释放部分管脚资源。 */
+    GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
 }
 
-/**
-	* @brief   ��ʼ��CAN
-	* @param   ��
-	* @retval  ��
-	*/
 void can_init(void)
 {
-/**********************************************************
-***	��ʼ��CAN���ţ��ο����ӣ�http://news.eeworld.com.cn/mcu/ic621750.html��
-**********************************************************/
-	// PB9 - CAN_TX
-	GPIO_InitTypeDef  GPIO_InitStructure;
-	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_9;
-	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;				/* ����������� */
-	GPIO_Init(GPIOB, &GPIO_InitStructure);
-	// PB8 - CAN_RX
-	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_8;
-	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;					/* �������� */
-	GPIO_Init(GPIOB, &GPIO_InitStructure);
+    GPIO_InitTypeDef gpio_init_structure;
+    CAN_InitTypeDef can_init_structure;
+    CAN_FilterInitTypeDef can_filter_init_structure;
+    __IO uint16_t id_l;
+    __IO uint16_t id_h;
+    __IO uint16_t mask_l;
+    __IO uint16_t mask_h;
 
-/**********************************************************
-***	��ӳ��CAN����
-**********************************************************/
-	GPIO_PinRemapConfig(GPIO_Remap1_CAN1, ENABLE);
+    /* PB9 配置为 CAN_TX。 */
+    gpio_init_structure.GPIO_Pin = GPIO_Pin_9;
+    gpio_init_structure.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio_init_structure.GPIO_Mode = GPIO_Mode_AF_PP;
+    GPIO_Init(GPIOB, &gpio_init_structure);
 
-/**********************************************************
-***	��ʼ��CAN
-**********************************************************/
-	// ��ʼ��CAN����
-	CAN_InitTypeDef	CAN_InitStructure;
-	CAN_StructInit(&CAN_InitStructure);
-	CAN_InitStructure.CAN_TTCM = DISABLE;					// �ر�ʱ�䴥��ͨѶģʽ
-	CAN_InitStructure.CAN_ABOM = DISABLE;					// �����Զ����߹���
-	CAN_InitStructure.CAN_AWUM = DISABLE;					// �ر��Զ�����ģʽ
-	CAN_InitStructure.CAN_NART = DISABLE;					// �رշ��Զ��ش�ģʽ	DISABLE-�Զ��ش�
-	CAN_InitStructure.CAN_RFLM = DISABLE;					// ����FIFO����ģʽ		DISABLE-���ʱ�±��ĻḲ��ԭ�б���
-	CAN_InitStructure.CAN_TXFP = DISABLE;					// ����FIFO���ȼ�			DISABLE-���ȼ�ȡ���ڱ��ı�ʶ��
-	CAN_InitStructure.CAN_Mode = CAN_Mode_Normal;	// ��������ģʽ
-	CAN_InitStructure.CAN_SJW = CAN_SJW_1tq;			// ����ͬ����Ծ����ΪSJW + 1��ʱ�䵥λ
-	CAN_InitStructure.CAN_BS1 = CAN_BS1_9tq;
-	CAN_InitStructure.CAN_BS2 = CAN_BS2_2tq;
-	CAN_InitStructure.CAN_Prescaler = 6;					// ������ = 36M / 6 / (1 + 9 + 2) = 0.5����500K
-	CAN_Init(CAN1, &CAN_InitStructure);
-	// Configure filter: accept all standard frames
-	__IO uint16_t id_l, id_h, im_l, im_h;
-	id_h = 0x0000;
-	id_l = CAN_Id_Standard;
-	im_h = 0x0000;
-	im_l = 0x0000;
-	// ��ʼ��CAN������
-	CAN_FilterInitTypeDef	CAN_FilterInitStructure;
-	CAN_FilterInitStructure.CAN_FilterNumber = 1;											// ������1
-	CAN_FilterInitStructure.CAN_FilterMode = CAN_FilterMode_IdMask;		// ����ģʽ
-	CAN_FilterInitStructure.CAN_FilterScale = CAN_FilterScale_32bit;	// 32λ������λ��
-	CAN_FilterInitStructure.CAN_FilterIdHigh = id_h;									// ��������ʶ���ĸ�16λֵ
-	CAN_FilterInitStructure.CAN_FilterIdLow = id_l;										// ��������ʶ���ĵ�16λֵ
-	CAN_FilterInitStructure.CAN_FilterMaskIdHigh = im_h;							// ���������α�ʶ���ĸ�16λֵ
-	CAN_FilterInitStructure.CAN_FilterMaskIdLow = im_l;								// ���������α�ʶ���ĵ�16λֵ
-	CAN_FilterInitStructure.CAN_FilterFIFOAssignment = CAN_FIFO0;			// ָ���������FIFOΪ0
-	CAN_FilterInitStructure.CAN_FilterActivation = ENABLE;						// ʹ�ܹ�����
-	CAN_FilterInit(&CAN_FilterInitStructure);
-	// ��ʼ��CAN�ж�
-	CAN_ITConfig(CAN1, CAN_IT_FMP0, ENABLE);													// ʹ��RX0һ�����ݽ����ж�
+    /* PB8 配置为 CAN_RX。 */
+    gpio_init_structure.GPIO_Pin = GPIO_Pin_8;
+    gpio_init_structure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOB, &gpio_init_structure);
+
+    /* 将 CAN1 重映射到 PB8/PB9。 */
+    GPIO_PinRemapConfig(GPIO_Remap1_CAN1, ENABLE);
+
+    /* 配置 CAN1 为 500 kbps 标准工作模式。 */
+    CAN_StructInit(&can_init_structure);
+    can_init_structure.CAN_TTCM = DISABLE;
+    can_init_structure.CAN_ABOM = DISABLE;
+    can_init_structure.CAN_AWUM = DISABLE;
+    can_init_structure.CAN_NART = DISABLE;
+    can_init_structure.CAN_RFLM = DISABLE;
+    can_init_structure.CAN_TXFP = DISABLE;
+    can_init_structure.CAN_Mode = CAN_Mode_Normal;
+    can_init_structure.CAN_SJW = CAN_SJW_1tq;
+    can_init_structure.CAN_BS1 = CAN_BS1_9tq;
+    can_init_structure.CAN_BS2 = CAN_BS2_2tq;
+    can_init_structure.CAN_Prescaler = 6;
+    CAN_Init(CAN1, &can_init_structure);
+
+    /* 当前直接放通所有标准帧，由协议层根据 ID 自行筛选。 */
+    id_h = 0x0000;
+    id_l = CAN_Id_Standard;
+    mask_h = 0x0000;
+    mask_l = 0x0000;
+
+    can_filter_init_structure.CAN_FilterNumber = 1;
+    can_filter_init_structure.CAN_FilterMode = CAN_FilterMode_IdMask;
+    can_filter_init_structure.CAN_FilterScale = CAN_FilterScale_32bit;
+    can_filter_init_structure.CAN_FilterIdHigh = id_h;
+    can_filter_init_structure.CAN_FilterIdLow = id_l;
+    can_filter_init_structure.CAN_FilterMaskIdHigh = mask_h;
+    can_filter_init_structure.CAN_FilterMaskIdLow = mask_l;
+    can_filter_init_structure.CAN_FilterFIFOAssignment = CAN_FIFO0;
+    can_filter_init_structure.CAN_FilterActivation = ENABLE;
+    CAN_FilterInit(&can_filter_init_structure);
+
+    /* 使能 FIFO0 接收中断。 */
+    CAN_ITConfig(CAN1, CAN_IT_FMP0, ENABLE);
 }
 
-/**
-	*	@brief		���س�ʼ��
-	*	@param		��
-	*	@retval		��
-	*/
 void board_init(void)
 {
-	nvic_init();
-	clock_init();
-	can_init();
+    /* 按固定顺序完成板级初始化。 */
+    nvic_init();
+    clock_init();
+    can_init();
 }

@@ -1,3 +1,24 @@
+/*
+ * ============================================================================
+ * 文件名：trilateration.c
+ * ============================================================================
+ * 【文件功能】实现三边定位（Trilateration）算法，从 3~4 个距离值计算标签坐标
+ * 【在系统中的角色】
+ *   调用者：dw_main.c 中 TWR 测距完成后，调用 GetLocation() 计算标签位置
+ *   输入：4 个基站的坐标 + 到各基站的距离（来自 UWB 测距）
+ *   输出：标签的 (x, y) 坐标
+ * 【核心算法】
+ *   1. GetLocation() — 入口函数，处理 3 基站/4 基站的分支逻辑
+ *   2. deca_3dlocate() — 尝试多种基站组合，用 GDOP 评估选最优解
+ *   3. trilateration() — 核心数学：建立局部坐标系，求球面交点
+ *   4. sphereline() — 辅助函数：求线段与球面的交点
+ * 【数学原理（白话版）】
+ *   已知：基站 A 在 (x1,y1)，距离 r1；基站 B 在 (x2,y2)，距离 r2；...
+ *   求：标签位置 (x,y)，使得 (x-x1)²+(y-y1)²=r1²，(x-x2)²+(y-y2)²=r2²，...
+ *   方法：建立以 p1 为原点的局部坐标系，用向量投影求解
+ *   算法来源：基于 Decawave 官方 RTLS 示例
+ * ============================================================================
+ */
 #include "stdio.h"
 #include "math.h"
 #include "stdlib.h"
@@ -5,16 +26,26 @@
 
 #include "trilateration.h"
 
-/* Largest nonnegative number still considered zero */
+/*
+ * 最大零值阈值：当计算结果的绝对值小于此值时，视为零
+ * 用于判断两个点是否"重合"（同心）或向量是否"退化"
+ * 0.001 米 = 1 毫米的容差
+ */
 #define   MAXZERO  0.001
 
-#define		ERR_TRIL_CONCENTRIC						-1
-#define		ERR_TRIL_COLINEAR_2SOLUTIONS			-2
-#define		ERR_TRIL_SQRTNEGNUMB					-3
-#define		ERR_TRIL_NOINTERSECTION_SPHERE4			-4
-#define		ERR_TRIL_NEEDMORESPHERE					-5
+/* 错误码定义 */
+#define		ERR_TRIL_CONCENTRIC						-1  /* 两个球同心，无法定位 */
+#define		ERR_TRIL_COLINEAR_2SOLUTIONS			-2  /* 三个球共线，有无穷多解 */
+#define		ERR_TRIL_SQRTNEGNUMB					-3  /* 开方负数，无实数解 */
+#define		ERR_TRIL_NOINTERSECTION_SPHERE4			-4  /* 第4个球与前3个球无交点 */
+#define		ERR_TRIL_NEEDMORESPHERE					-5  /* 需要更多球才能定位 */
 
-#define CM_ERR_ADDED (10) //was 5
+/*
+ * 容错扩展次数：当球面无交点时，逐步扩大半径重试的最大次数
+ * 每次重试半径增加 0.1 米（10 厘米），最多扩大 10 次 = 1 米
+ * 这是应对 UWB 测距误差的一种容错机制
+ */
+#define CM_ERR_ADDED (10)
 
 /* Return the difference of two vectors, (vector1 - vector2). */
 vec3d vdiff(const vec3d vector1, const vec3d vector2)
@@ -87,8 +118,18 @@ vec3d cross(const vec3d vector1, const vec3d vector2)
     return v;
 }
 
-/* Return the GDOP (Geometric Dilution of Precision) rate between 0-1.
- * Lower GDOP rate means better precision of intersection.
+/*
+ * 【函数】gdoprate
+ * 【功能】计算几何精度因子（GDOP），评估三个基站对标签的几何布局质量
+ * 【原理】
+ *   GDOP 表示"基站的几何分布对定位精度的影响"
+ *   - 三个基站均匀分布在标签周围 → GDOP 小 → 定位精度高
+ *   - 三个基站在一条线上 → GDOP 大 → 定位精度低
+ * 【参数】
+ *   tag - 标签位置（候选解）
+ *   p1, p2, p3 - 三个基站的坐标
+ * 【返回】0~1 之间的值，越小越好
+ * 【用途】在 4 基站定位中，选择 GDOP 最小的组合来获得最精确的结果
  */
 double gdoprate(const vec3d tag, const vec3d p1, const vec3d p2, const vec3d p3)
 {
@@ -117,10 +158,21 @@ double gdoprate(const vec3d tag, const vec3d p1, const vec3d p2, const vec3d p3)
     return result;
 }
 
-/* Intersecting a sphere sc with radius of r, with a line p1-p2.
- * Return zero if successful, negative error otherwise.
- * mu1 & mu2 are constant to find points of intersection.
-*/
+/*
+ * 【函数】sphereline
+ * 【功能】求线段 p1-p2 与球心 sc、半径 r 的球面的交点
+ * 【数学原理】
+ *   线段参数方程：P = p1 + mu × (p2 - p1)，mu ∈ [0,1]
+ *   球面方程：|P - sc|² = r²
+ *   联立得一元二次方程：a×mu² + b×mu + c = 0
+ *   解出 mu1, mu2 即为两个交点的参数值
+ * 【参数】
+ *   p1, p2 - 线段两端点
+ *   sc     - 球心坐标
+ *   r      - 球半径
+ *   mu1, mu2 - [输出] 交点参数（0~1 表示在线段上）
+ * 【返回】0 成功，-1 无交点
+ */
 int sphereline(const vec3d p1, const vec3d p2, const vec3d sc, double r, double *const mu1, double *const mu2)
 {
    double a,b,c;
@@ -154,19 +206,30 @@ int sphereline(const vec3d p1, const vec3d p2, const vec3d sc, double r, double 
    return 0;
 }
 
-/* Return TRIL_3SPHERES if it is performed using 3 spheres and return
- * TRIL_4SPHERES if it is performed using 4 spheres
- * For TRIL_3SPHERES, there are two solutions: result1 and result2
- * For TRIL_4SPHERES, there is only one solution: best_solution
+/*
+ * 【函数】trilateration — 三边定位核心算法
+ * 【功能】给定 4 个球心坐标和半径，求球面交点（标签位置）
+ * 【算法步骤】
+ *   阶段 1：用前 3 个球求两个候选解 result1, result2
+ *     1. 以 p1 为原点，建立局部坐标系（ex, ey, ez）
+ *        - ex = (p3-p1)/|p3-p1|，指向 p3 的单位向量
+ *        - ey = 垂直于 ex 的单位向量（在 p1-p2-p3 平面内）
+ *        - ez = ex × ey，法向量
+ *     2. 将三个球的交点问题转化为求 (x, y, z) 的方程
+ *        - x = (r1²-r2²)/(2h) + h/2
+ *        - y = (r1²-r3²+i²)/(2j) + j/2 - x*i/j
+ *        - z = ±sqrt(r1²-x²-y²)
+ *     3. 转回世界坐标：result = p1 + x*ex + y*ey + z*ez
+ *     4. z 的正负给出两个解（球面交于一个圆，与平面交于两点）
  *
- * Return negative number for other errors
+ *   阶段 2：用第 4 个球从两个候选解中选出最佳解
+ *     1. 检查第 4 个球是否与前 3 个球同心（如果是则无法区分）
+ *     2. 计算 result1 和 result2 到 p4 的距离
+ *     3. 选距离更接近 r4 的那个作为 best_solution
+ *     4. 如果 result1-result2 连线与球 4 有交点，用交点修正
  *
- * To force the function to work with only 3 spheres, provide a duplicate of
- * any sphere at any place among p1, p2, p3 or p4.
- *
- * The last parameter is the largest nonnegative number considered zero;
- * it is somewhat analogous to machine epsilon (but inclusive).
-*/
+ * 【返回】TRIL_3SPHERES(3) 或 TRIL_4SPHERES(4)，负数表示错误
+ */
 int trilateration(vec3d *const result1,
                   vec3d *const result2,
                   vec3d *const best_solution,
@@ -181,10 +244,17 @@ int trilateration(vec3d *const result1,
     double	mu1, mu2, mu;
     int result;
 
-    /*********** FINDING TWO POINTS FROM THE FIRST THREE SPHERES **********/
+    /*
+     * ===== 阶段 1：用前 3 个球求两个候选解 =====
+     * 算法思路：
+     *   1. 先检查任意两个球是否"同心"（球心重合），同心则无法定位
+     *   2. 以 p1 为原点建立局部坐标系，简化计算
+     *   3. 在局部坐标系中解方程，得到两个交点
+     *   4. 转回世界坐标
+     */
 
-    // if there are at least 2 concentric spheres within the first 3 spheres
-    // then the calculation may not continue, drop it with error -1
+    /* 第一步：检查 p1、p2、p3 是否有同心的情况 */
+    // 如果有两个球同心，它们的球面要么重合要么不相交，无法定位
 
     /* h = |p3 - p1|, ex = (p3 - p1) / |p3 - p1| */
     ex = vdiff(p3, p1); // vector p13
@@ -212,7 +282,7 @@ int trilateration(vec3d *const result1,
         //printf("concentric12 return -1\n");
         return ERR_TRIL_CONCENTRIC;
     }
-    ex = vdiv(ex, h); // unit vector ex with respect to p1 (new coordinate system)
+    ex = vdiv(ex, h); // ex = (p2-p1)/|p2-p1|，局部坐标系的 x 轴单位向量
 
     /* t1 = p3 - p1, t2 = ex (ex . (p3 - p1)) */
     t1 = vdiff(p3, p1); // vector p13
@@ -261,9 +331,18 @@ int trilateration(vec3d *const result1,
         return ERR_TRIL_COLINEAR_2SOLUTIONS;
     }
 
-    /* ez = ex x ey */
-    ez = cross(ex, ey); // unit vector ez with respect to p1 (new coordinate system)
+    /* ez = ex x ey — 局部坐标系的 z 轴（垂直于 p1-p2-p3 平面） */
+    ez = cross(ex, ey);
 
+    /*
+     * 核心公式：在局部坐标系中求交点
+     * x = (r1²-r2²)/(2h) + h/2
+     *   来源：|P-p1|²=r1² 和 |P-p2|²=r2² 联立消去 y,z 项
+     * y = (r1²-r3²+i²)/(2j) + j/2 - x*i/j
+     *   来源：|P-p1|²=r1² 和 |P-p3|²=r3² 联立消去 z 项
+     * z = ±sqrt(r1²-x²-y²)
+     *   来源：代入 |P-p1|²=r1² 求 z，正负各一个解
+     */
     x = (r1*r1 - r2*r2) / (2*h) + h / 2;
     y = (r1*r1 - r3*r3 + i*i) / (2*j) + j / 2 - x * i / j;
     z = r1*r1 - x*x - y*y;
@@ -288,15 +367,19 @@ int trilateration(vec3d *const result1,
     if (result2)
         *result2 = vsum(t2, vmul(ez, -z));
 
-    /*********** END OF FINDING TWO POINTS FROM THE FIRST THREE SPHERES **********/
-    /********* RESULT1 AND RESULT2 ARE SOLUTIONS, OTHERWISE RETURN ERROR *********/
+    /* ===== 阶段 1 结束：得到两个候选解 result1 和 result2 ===== */
 
+    /*
+     * ===== 阶段 2：用第 4 个球从两个候选解中选出最佳解 =====
+     * 原理：3 个球面交于一个圆，两个候选解分别在圆的两侧
+     *       第 4 个球的作用是"打破对称性"，选离第 4 个球更近的那个
+     * 步骤：
+     *   1. 检查第 4 个球是否与前 3 个球同心（同心则跳过）
+     *   2. 计算 result1 和 result2 到 p4 的距离
+     *   3. 选距离更接近 r4 的作为 best_solution
+     */
 
-    /************* FINDING ONE SOLUTION BY INTRODUCING ONE MORE SPHERE ***********/
-
-    // check for concentricness of sphere 4 to sphere 1, 2 and 3
-    // if it is concentric to one of them, then sphere 4 cannot be used
-    // to determine the best solution and return -1
+    /* 检查第 4 个球是否与前 3 个球同心 */
 
     /* h = |p4 - p1|, ex = (p4 - p1) / |p4 - p1| */
     ex = vdiff(p4, p1); // vector p14
@@ -459,18 +542,18 @@ int trilateration(vec3d *const result1,
 }
 
 
-/* This function calls trilateration to get the best solution.
- *
- * If any three spheres does not produce valid solution,
- * then each distance is increased to ensure intersection to happens.
- *
- * Return the selected trilateration mode between TRIL_3SPHERES or TRIL_4SPHERES
- * For TRIL_3SPHERES, there are two solutions: solution1 and solution2
- * For TRIL_4SPHERES, there is only one solution: best_solution
- *
- * nosolution_count = the number of failed attempt before intersection is found
- * by increasing the sphere diameter.
-*/
+/*
+ * 【函数】deca_3dlocate
+ * 【功能】封装 trilateration()，增加容错和组合优化
+ * 【策略】
+ *   1. 尝试不同顺序的 4 球组合（轮流把每个球放最后）
+ *   2. 每次尝试中，如果球面无交点，逐步扩大半径重试（最多 10 次，每次 +0.1m）
+ *   3. 用 GDOP 评估每种组合的精度，选最优的
+ * 【为什么需要这个函数？】
+ *   - UWB 测距有误差，可能导致球面不严格相交
+ *   - 扩大半径是一种容错机制，让算法在有噪声时仍能工作
+ *   - 不同的球顺序可能给出不同精度的解，GDOP 帮我们选最好的
+ */
 int deca_3dlocate (	vec3d	*const solution1,
                     vec3d	*const solution2,
                     vec3d	*const best_solution,
@@ -619,6 +702,20 @@ int deca_3dlocate (	vec3d	*const solution1,
 }
 
 
+/*
+ * 【函数】GetLocation — 三边定位入口函数
+ * 【功能】根据 4 个基站坐标和到各基站的距离，计算标签的 (x, y, z) 坐标
+ * 【参数】
+ *   best_solution  - [输出] 最终的标签坐标
+ *   use4thAnchor   - 1=使用 4 个基站（更精确），0=仅用 3 个基站
+ *   anchorArray    - 4 个基站的坐标 {x, y, z}，单位：米
+ *   distanceArray  - 到 4 个基站的距离，单位：mm，-1 表示该基站无效
+ * 【逻辑】
+ *   - 4 基站模式：直接用 4 个球定位
+ *   - 3 基站模式：根据哪个基站无效，选择剩余 3 个球定位
+ *     例如 distanceArray[3]<0 表示 A3 无效，用 A0/A1/A2 定位
+ * 【返回】TRIL_3SPHERES(3) 或 TRIL_4SPHERES(4)，-1 表示失败
+ */
 int GetLocation(vec3d *best_solution, int use4thAnchor, vec3d* anchorArray, int *distanceArray)
 {
 

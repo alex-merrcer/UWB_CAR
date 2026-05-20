@@ -1,3 +1,21 @@
+/*
+ * ============================================================================
+ * 文件名：instance.h
+ * ============================================================================
+ * 【文件功能】UWB 测距系统的核心头文件，定义所有数据结构、协议常量和函数接口
+ * 【在系统中的角色】
+ *   被 instance_tag.c、instance_anch.c、instance_common.c、dw_main.c 包含
+ *   是整个 UWB 测距系统的"数据字典"
+ * 【核心内容】
+ *   1. 系统配置宏：基站数量、标签容量、天线延迟、拨码开关定义
+ *   2. 协议常量：功能码（Poll/Response/Final）、帧格式、地址定义
+ *   3. 状态机定义：INST_STATES 枚举（TA_INIT ~ TA_TXRESPONSE_SENT_ARESPRX）
+ *   4. 消息结构体：srd_msg_dsss 等（不同地址模式的帧格式）
+ *   5. 核心数据结构：instance_data_t（包含 TWR 的所有状态和数据）
+ *   6. 事件结构体：event_data_t（DW1000 中断产生的事件）
+ *   7. 函数声明：初始化、配置、运行、回调等接口
+ * ============================================================================
+ */
 #ifndef _INSTANCE_H_
 #define _INSTANCE_H_
 
@@ -203,6 +221,12 @@ extern "C" {
 #endif
 
 
+/*
+ * 【枚举】INST_MODE — 设备角色
+ * TAG       = 标签（装在小车上，主动发起测距）
+ * ANCHOR    = 基站（固定在油罐壁上，被动响应测距）
+ * ANCHOR_RNG = 基站间测距模式（用于基站自动定位）
+ */
 typedef enum instanceModes{TAG, ANCHOR, ANCHOR_RNG, NUM_MODES} INST_MODE;
 //Tag = Exchanges DecaRanging messages (Poll-Response-Final) with Anchor and enabling Anchor to calculate the range between the two instances
 //Anchor = see above
@@ -220,25 +244,34 @@ typedef enum instanceTWRModes{INITIATOR, RESPONDER_B, RESPONDER_T, LISTENER, GRE
 
 #define INVALID_TOF (0xABCDFFFF)
 
+/*
+ * 【枚举】INST_STATES — TWR 状态机状态
+ *
+ * 标签端典型状态转换：
+ *   TA_INIT → TA_TXPOLL_WAIT_SEND → TA_TX_WAIT_CONF → TA_RX_WAIT_DATA
+ *   → TA_TXFINAL_WAIT_SEND → TA_TX_WAIT_CONF → TA_SLEEP_DONE → TA_TXE_WAIT
+ *
+ * 基站端典型状态转换：
+ *   TA_INIT → TA_RXE_WAIT → TA_RX_WAIT_DATA → TA_TXRESPONSE_WAIT_SEND
+ *   → TA_TX_WAIT_CONF → TA_RXE_WAIT（等待 Final）→ TA_RX_WAIT_DATA
+ */
 typedef enum inst_states
 {
-    TA_INIT, //0
-
-    TA_TXE_WAIT,                //1 - state in which the instance will enter sleep (if ranging finished) or proceed to transmit a message
-    TA_TXBLINK_WAIT_SEND,       //2 - configuration and sending of Blink message
-    TA_TXPOLL_WAIT_SEND,        //2 - configuration and sending of Poll message
-    TA_TXFINAL_WAIT_SEND,       //3 - configuration and sending of Final message
-    TA_TXRESPONSE_WAIT_SEND,    //4 - a place holder - response is sent from call back
-    TA_TX_WAIT_CONF,            //5 - confirmation of TX done message
-    TA_RXE_WAIT,                //6
-    TA_RX_WAIT_DATA,            //7
-    TA_SLEEP_DONE,               //8
-    TA_TXRESPONSE_SENT_POLLRX,   //9
-    TA_TXRESPONSE_SENT_RESPRX,   //10
-    TA_TXRESPONSE_SENT_TORX,     //11
-    TA_TXRESPONSE_SENT_APOLLRX,  //12
-    TA_TXRESPONSE_SENT_ARESPRX   //13
-
+    TA_INIT,                        // 0  初始化状态
+    TA_TXE_WAIT,                    // 1  等待发送（可进入休眠或继续发送）
+    TA_TXBLINK_WAIT_SEND,           // 2  准备发送 Blink 消息（DISCOVERY 模式）
+    TA_TXPOLL_WAIT_SEND,            // 2  准备发送 Poll 消息（TWR 第 1 帧）
+    TA_TXFINAL_WAIT_SEND,           // 3  准备发送 Final 消息（TWR 第 3 帧）
+    TA_TXRESPONSE_WAIT_SEND,        // 4  准备发送 Response 消息（TWR 第 2 帧）
+    TA_TX_WAIT_CONF,                // 5  等待发送完成确认
+    TA_RXE_WAIT,                    // 6  等待接收（接收机已开启）
+    TA_RX_WAIT_DATA,                // 7  等待接收数据（已收到数据，处理中）
+    TA_SLEEP_DONE,                  // 8  休眠完成，准备下一轮测距
+    TA_TXRESPONSE_SENT_POLLRX,      // 9  Response 已发送，等待接收 Poll
+    TA_TXRESPONSE_SENT_RESPRX,      // 10 Response 已发送，等待接收其他基站的 Response
+    TA_TXRESPONSE_SENT_TORX,        // 11 Response 已发送，等待超时
+    TA_TXRESPONSE_SENT_APOLLRX,     // 12 Response 已发送，等待接收 Anchor Poll
+    TA_TXRESPONSE_SENT_ARESPRX      // 13 Response 已发送，等待接收 Anchor Response
 } INST_STATES;
 
 
@@ -326,6 +359,14 @@ typedef struct
 //in turn and the event queued up before the instance processed the TX event.
 #define MAX_EVENT_NUMBER (1)
 
+/*
+ * 【结构体】event_data_t — DW1000 事件数据
+ * 【功能】存储 DW1000 中断产生的事件（发送完成、接收成功、超时等）
+ * 【流转过程】
+ *   1. DW1000 中断触发 → 回调函数（rx_ok_cb_tag 等）填充 event_data_t
+ *   2. 通过 instance_putevent() 放入事件队列
+ *   3. 主循环中 tag_run()/anch_run() 通过 instance_getevent() 取出处理
+ */
 typedef struct
 {
 	uint8  type;			// event type - if 0 there is no event in the queue
@@ -359,6 +400,21 @@ typedef struct {
                 uint32 txPwr[2]; //
 }tx_struct;
 
+/*
+ * 【结构体】instance_data_t — UWB 测距实例的核心数据结构
+ * 【功能】包含 TWR 测距过程中的所有状态、配置、时间戳和结果
+ * 【说明】整个系统只有 1 个实例（instance_data[0]），通过指针访问
+ * 【重要字段分组】
+ *   - 角色和状态：mode, twrMode, AppState, nextState, previousState
+ *   - DW1000 配置：configData, configTX, txAntennaDelay, rxAntennaDelay
+ *   - 时间参数：tagPeriod_ms, pollTx2FinalTxDelay, fixedReplyDelayAnc32h
+ *   - 消息缓冲：msg_f, blinkmsg, rng_initmsg
+ *   - 地址信息：instanceAddress16, eui64, shortAdd_idx, panID
+ *   - 时间戳：txu (Poll/Response TX time), tagPollRxTime
+ *   - 控制标志：wait4ack, instToSleep, monitor
+ *   - 测距结果：tof[], tofArray[], rxResponseMask
+ *   - 事件队列：dwevent[], dweventIdxIn/Out
+ */
 typedef struct
 {
     INST_MODE mode;				//instance mode (tag or anchor)

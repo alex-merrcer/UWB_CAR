@@ -1,14 +1,19 @@
-/*! ----------------------------------------------------------------------------
- *  @file    instance_calib.c
- *  @brief   DecaWave application level configuration and calibration functions
- *
- * @attention
- *
- * Copyright 2015 (c) DecaWave Ltd, Dublin, Ireland.
- *
- * All rights reserved.
- *
- * @author DecaWave
+/*
+ * ============================================================================
+ * 文件名：instance_calib.c
+ * ============================================================================
+ * 【文件功能】DW1000 射频配置参数和校准数据
+ * 【在系统中的角色】
+ *   调用者：instance_config() 中通过 txSpectrumConfig 数组引用
+ *   作用：提供 DW1000 各信道的 TX 功率、PG_DELAY 和天线延迟默认值
+ * 【核心数据】
+ *   1. txSpectrumConfig[8] — 8 个信道的 TX 频谱配置（PG_DELAY + 功率）
+ *   2. rfDelays[2]         — 默认天线延迟（PRF 16M 和 PRF 64M）
+ *   3. instance_starttxtest() — 连续发送测试模式（用于频谱分析仪测量功率）
+ * 【说明】这些参数由 Decawave 实验室测量得到，针对 EVB1000 开发板优化
+ *         实际项目中需要根据硬件模块调整 ANT_DELAY（在 instance.h 中定义）
+ * 【版权】Decawave 官方文件
+ * ============================================================================
  */
 #include "compiler.h"
 #include "deca_device_api.h"
@@ -107,7 +112,7 @@ int instance_starttxtest(int framePeriod)
 	//NOTE: SPI frequency must be < 3MHz
 	port_set_dw1000_slowrate();  //max SPI before PLLs configured is ~4M
 
-	// the value here 0x1000 gives a period of 32.82 �s
+	// the value here 0x1000 gives a period of 32.82 锟絪
 	//this is setting 0x1000 as frame period (125MHz clock cycles) (time from Tx en - to next - Tx en)
 	dwt_configcontinuousframemode(framePeriod);
 

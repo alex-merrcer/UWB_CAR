@@ -396,6 +396,21 @@
               <FileType>1</FileType>
               <FilePath>.\main.c</FilePath>
             </File>
+            <File>
+              <FileName>app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\app.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_scheduler.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\app_scheduler.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_phases.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\TASK\app_phases.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

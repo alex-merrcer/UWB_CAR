@@ -1,3 +1,23 @@
+/*
+ * ============================================================================
+ * 文件名：mission_manager.h
+ * ============================================================================
+ * 【文件功能】导航任务与航点管理接口定义
+ * 【在系统中的角色】
+ *   被 main.c 包含，管理航线状态机和航点切换逻辑。
+ *   上层通过 apply_command() 下发命令，下层通过 get_active_target() 查询目标。
+ * 【状态机】
+ *   INIT → IDLE → WAIT_UWB → ALIGN → DRIVE → WAYPOINT_ARRIVED → MISSION_DONE
+ *   任意状态 → FAULT（安全故障）
+ * 【核心接口】
+ *   - mission_manager_init()          — 初始化任务管理器
+ *   - mission_manager_apply_command() — 应用导航命令（无线/遥测下发）
+ *   - mission_manager_process()       — 周期状态机更新
+ *   - mission_manager_get_active_target() — 获取当前目标航点
+ *   - mission_manager_has_active_route()  — 查询是否有活跃航线
+ *   - mission_manager_get_state()     — 获取状态机状态
+ * ============================================================================
+ */
 #ifndef __MISSION_MANAGER_H
 #define __MISSION_MANAGER_H
 

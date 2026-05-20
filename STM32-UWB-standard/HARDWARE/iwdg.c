@@ -1,14 +1,49 @@
+/*
+ * ============================================================================
+ * 文件名：iwdg.c
+ * ============================================================================
+ * 【文件功能】独立看门狗（IWDG）配置和喂狗函数
+ * 【在系统中的角色】
+ *   看门狗是系统的"安全网"。如果主循环卡死（死循环、硬件故障），
+ *   看门狗计数器溢出后会自动复位整个系统。
+ *   调用链：main.c → IWDG_Configuration() 初始化，主循环中 IWDG_Feed() 喂狗
+ * 【看门狗原理】
+ *   IWDG 是一个递减计数器，从 reload 值开始倒数。
+ *   主循环必须定期调用 IWDG_Feed()（重装载计数器）。
+ *   如果超过一定时间没有喂狗，计数器减到 0，触发系统复位。
+ * 【超时计算】
+ *   IWDG 时钟 = LSI ≈ 32KHz
+ *   预分频 = 64 → 计数频率 = 32KHz / 64 = 500Hz
+ *   超时时间 = reload / 500Hz = 1000 / 500 = 2 秒
+ *   即：主循环必须每 2 秒内至少喂一次狗，否则系统复位
+ * 【核心函数】
+ *   1. IWDG_Configuration() — 初始化看门狗（预分频 64，重载 1000）
+ *   2. IWDG_Feed()          — 喂狗（重装载计数器）
+ * ============================================================================
+ */
 #include "iwdg.h"
 
+/*
+ * 【函数】IWDG_Configuration
+ * 【功能】初始化独立看门狗
+ * 【配置】预分频 64，重载值 1000 → 超时约 2 秒
+ * 【注意】IWDG 一旦使能就无法关闭（除了复位），写保护寄存器需要先解锁
+ */
 void IWDG_Configuration(void)
 {
-    IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-    IWDG_SetPrescaler(IWDG_Prescaler_64);
-    IWDG_SetReload(1000);
-    IWDG_ReloadCounter();
-    IWDG_Enable();
+    IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);   /* 解锁写保护 */
+    IWDG_SetPrescaler(IWDG_Prescaler_64);           /* 预分频 64 */
+    IWDG_SetReload(1000);                           /* 重载值 1000 */
+    IWDG_ReloadCounter();                           /* 立即装载，开始计数 */
+    IWDG_Enable();                                  /* 使能看门狗（不可逆） */
 }
 
+/*
+ * 【函数】IWDG_Feed
+ * 【功能】喂狗（重装载看门狗计数器）
+ * 【调用时机】主循环中每次迭代调用一次
+ * 【注意】如果超过 2 秒不调用此函数，系统会自动复位
+ */
 void IWDG_Feed(void)
 {
     IWDG_ReloadCounter();

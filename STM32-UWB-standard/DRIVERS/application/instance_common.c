@@ -1,3 +1,22 @@
+/*
+ * ============================================================================
+ * 文件名：instance_common.c
+ * ============================================================================
+ * 【文件功能】UWB 测距系统的公共函数集，包含初始化、配置、事件管理、测距计算等
+ * 【在系统中的角色】
+ *   调用者：dw_main.c（主循环）、instance_tag.c（标签状态机）、instance_anch.c（基站状态机）
+ *   被依赖：本文件提供所有模块共用的基础功能
+ * 【核心函数】
+ *   1. instance_init()       — 初始化 DW1000 和测距实例（注册回调、配置中断）
+ *   2. instance_config()     — 配置 DW1000 信道、速率、功率、天线延迟
+ *   3. instance_calculate_rangefromTOF() — 将飞行时间(ToF)转换为距离值
+ *   4. tx_conf_cb()          — DW1000 发送完成中断回调
+ *   5. 事件队列管理          — instance_putevent/getevent（中断与主循环间的通信）
+ *   6. 距离表管理            — instance_cleardisttable/instance_get_idist
+ * 【数据流】
+ *   DW1000 中断 → 回调函数 → 事件队列 → 主循环 tag_run/anch_run 处理
+ * ============================================================================
+ */
 #include "compiler.h"
 #include "port.h"
 #include "deca_device_api.h"
@@ -8,7 +27,7 @@ extern double dwt_getrangebias(uint8 chan, float range, uint8 prf);
 
 extern const uint16 rfDelays[2];
 extern const tx_struct txSpectrumConfig[8];
-instance_data_t instance_data[1];
+instance_data_t instance_data[1];  /* 全局唯一的测距实例（整个系统只有 1 个） */
 
 static double inst_tdist[MAX_TAG_LIST_SIZE];
 static double inst_idist[MAX_ANCHOR_LIST_SIZE];
@@ -37,9 +56,20 @@ uint64 instance_convert_usec_to_devtimeu (double microsecu)
     return dt;
 }
 
-/* @fn 	  instance_calculate_rangefromTOF
- * @brief function to calculate and the range from given Time of Flight
- * */
+/*
+ * 【函数】instance_calculate_rangefromTOF
+ * 【功能】将 DW1000 的飞行时间(ToF)原始值转换为距离（米）
+ * 【算法】
+ *   1. 将 32 位 ToF 值转为有符号数（处理负值情况）
+ *   2. 转换为秒：tof_seconds = tof × DWT_TIME_UNITS（约 15.65ps）
+ *   3. 计算距离：distance = tof_seconds × SPEED_OF_LIGHT（299702547 m/s）
+ *   4. 应用距离偏差校准（查表修正系统误差）
+ *   5. 应用天线延迟修正（如果使用智能功率模式）
+ * 【参数】
+ *   idx  - 基站索引（0~3），用于存储距离结果
+ *   tofx - DW1000 返回的 ToF 原始值（40 位时间戳的差值）
+ * 【返回】1 成功，0 失败（距离无效）
+ */
 int instance_calculate_rangefromTOF(int idx, uint32 tofx)
 {
 		instance_data_t* inst = instance_get_local_structure_ptr();
@@ -192,6 +222,20 @@ void instance_clearcounts(void)
 // function to initialise instance structures
 //
 // Returns 0 on success and -1 on error
+/*
+ * 【函数】instance_init
+ * 【功能】初始化 DW1000 芯片和测距实例
+ * 【步骤】
+ *   1. 设置设备角色（TAG 或 ANCHOR）
+ *   2. 初始化 DW1000（加载微代码）
+ *   3. 配置 LED
+ *   4. 清除计数器和距离表
+ *   5. 配置中断（发送完成、接收成功、超时、错误）
+ *   6. 注册回调函数（根据角色选择 Tag 或 Anchor 的回调）
+ *   7. 配置 LNA/PA 模式
+ * 【参数】inst_mode - TAG 或 ANCHOR
+ * 【返回】0 成功，-1 失败
+ */
 int instance_init(int inst_mode)
 {
 	instance_data_t* inst = instance_get_local_structure_ptr();
@@ -277,6 +321,17 @@ uint32 instance_readdeviceid(void)
 //
 // function to allow application configuration be passed into instance and affect underlying device operation
 //
+/*
+ * 【函数】instance_config
+ * 【功能】配置 DW1000 的通信参数和超帧时隙参数
+ * 【配置内容】
+ *   - 信道：CH2 或 CH5（由拨码开关选择）
+ *   - 数据速率：110Kbps 或 6.8Mbps
+ *   - 前导码长度：1024（110K）或 128（6.8M）
+ *   - TX 功率：根据拨码开关选择高功率或低功率
+ *   - 天线延迟：根据模块型号选择（ULM1/LD150/LD600）
+ *   - 超帧参数：时隙长度、标签数量、Poll→Final 延迟
+ */
 void instance_config(instanceConfig_t *config, sfConfig_t *sfConfig, uint8_t s1switch)
 {
 	instance_data_t* inst = instance_get_local_structure_ptr();
@@ -480,9 +535,15 @@ int instance_send_delayed_frame(instance_data_t *inst, int delayedTx)
     return result;                                              // state changes
 }
 
-//
-// NB: This function is called from the (TX) interrupt handler
-//
+/*
+ * 【函数】tx_conf_cb — DW1000 发送完成回调
+ * 【触发时机】DW1000 发送完一帧数据后，通过 EXTI9_5 中断调用此函数
+ * 【功能】
+ *   1. 读取发送时间戳（用于后续 ToF 计算）
+ *   2. 将发送完成事件放入事件队列
+ *   3. 清除监控标志
+ * 【注意】此函数在中断上下文中执行，应尽量简短
+ */
 void tx_conf_cb(const dwt_cb_data_t *txd)
 {
 	instance_data_t* inst = instance_get_local_structure_ptr();
@@ -535,6 +596,12 @@ int instance_peekevent(void)
     return inst->dwevent[inst->dweventPeek].type; //return the type of event that is in front of the queue
 }
 
+/*
+ * 【函数】instance_putevent
+ * 【功能】将事件放入事件队列（由中断回调函数调用）
+ * 【参数】newevent - 事件数据，etype - 事件类型（DWT_SIG_TX_DONE 等）
+ * 【注意】先复制数据，再设置类型标志，确保数据完整性
+ */
 void instance_putevent(event_data_t newevent, uint8 etype)
 {
 	instance_data_t* inst = instance_get_local_structure_ptr();
@@ -556,6 +623,12 @@ void instance_putevent(event_data_t newevent, uint8 etype)
 
 event_data_t dw_event_g;
 
+/*
+ * 【函数】instance_getevent
+ * 【功能】从事件队列取出一个事件（由主循环 tag_run/anch_run 调用）
+ * 【返回】事件数据指针，如果队列为空则返回 type=0 的空事件
+ * 【注意】取出后清除队列中的事件，实现 FIFO 消费
+ */
 event_data_t* instance_getevent(void)
 {
 	instance_data_t* inst = instance_get_local_structure_ptr();

@@ -1,12 +1,17 @@
 #include "uwb_can.h"
-
+#include "app_config.h"
 #include "delay.h"
 
-#define CAN_ID_UWB_DIST            0x100U
-#define CAN_ID_UWB_LOC             0x101U
-#define UWB_STALE_TIMEOUT_MS       500U
-#define UWB_FAULT_TIMEOUT_MS       1500U
+/**
+ * @file uwb_can.c
+ * @brief UWB 定位 CAN 帧解析与缓存。
+ *
+ * 本模块接收 F4 侧通过 CAN 下发的 UWB 距离和坐标结果，
+ * 并统一缓存成 `UwbPose` 结构给控制链后续模块使用。
+ */
 
+#define CAN_ID_UWB_DIST      0x100U
+#define CAN_ID_UWB_LOC       0x101U
 static volatile UwbPose g_uwb_pose;
 
 static void uwb_can_reset_pose(volatile UwbPose *pose)
@@ -60,7 +65,11 @@ void uwb_can_init(void)
 
 void uwb_can_process(uint32_t now_ms)
 {
+    const AppConfig_t *config = app_config_get();
+
     INTX_DISABLE();
+
+    /* 未收到定位帧前，一直认为数据处于陈旧状态。 */
     if (g_uwb_pose.rx_time_ms == 0U)
     {
         g_uwb_pose.stale = 1U;
@@ -68,8 +77,10 @@ void uwb_can_process(uint32_t now_ms)
         return;
     }
 
-    g_uwb_pose.stale = ((now_ms - g_uwb_pose.rx_time_ms) > UWB_STALE_TIMEOUT_MS) ? 1U : 0U;
-    g_uwb_pose.fault = ((now_ms - g_uwb_pose.rx_time_ms) > UWB_FAULT_TIMEOUT_MS) ? 1U : 0U;
+    /* 根据时间戳判断数据是否过期或已经故障。 */
+    g_uwb_pose.stale = ((now_ms - g_uwb_pose.rx_time_ms) > config->uwb_stale_timeout_ms) ? 1U : 0U;
+    g_uwb_pose.fault = ((now_ms - g_uwb_pose.rx_time_ms) > config->uwb_fault_timeout_ms) ? 1U : 0U;
+
     INTX_ENABLE();
 }
 
@@ -82,6 +93,7 @@ void uwb_can_rx_frame(uint32_t std_id, const uint8_t *data, uint8_t dlc)
 
     if ((std_id == CAN_ID_UWB_DIST) && (dlc >= 8U))
     {
+        /* 距离帧格式：4 个 16 位有符号距离值，单位 mm。 */
         INTX_DISABLE();
         g_uwb_pose.dist_mm[0] = (int16_t)(((uint16_t)data[0] << 8) | data[1]);
         g_uwb_pose.dist_mm[1] = (int16_t)(((uint16_t)data[2] << 8) | data[3]);
@@ -95,6 +107,7 @@ void uwb_can_rx_frame(uint32_t std_id, const uint8_t *data, uint8_t dlc)
         int16_t y_cm = (int16_t)(((uint16_t)data[4] << 8) | data[5]);
         uint8_t flags = data[6];
 
+        /* 定位帧格式：标签地址 + 有效掩码 + 坐标 + 求解标志 + 可选序号。 */
         INTX_DISABLE();
         g_uwb_pose.tag_addr = data[0];
         g_uwb_pose.valid_mask = data[1];

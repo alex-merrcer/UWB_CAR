@@ -1,8 +1,25 @@
 /*
+ * ============================================================================
  * 文件名：instance_tag.c
- * 修改日期：2019年9月19日
- * 标签TWR程序
- * 
+ * ============================================================================
+ * 【文件功能】标签端 TWR 测距状态机，控制标签的整个测距流程
+ * 【在系统中的角色】
+ *   调用者：dw_main.c 主循环中的 tag_run()
+ *   调用：instance_common.c 的事件队列、DW1000 API
+ * 【核心函数】
+ *   1. tag_run()              — 标签主循环入口，驱动状态机运行
+ *   2. tag_app_run()          — 状态机实现，包含 7 个状态的处理逻辑
+ *   3. rx_ok_cb_tag()         — 接收成功回调（中断中调用，处理基站 Response）
+ *   4. rx_to_cb_tag()         — 接收超时回调（中断中调用）
+ *   5. rx_err_cb_tag()        — 接收错误回调（中断中调用）
+ *   6. tag_rx_reenable()      — 重新使能接收机（等待下一个基站 Response）
+ *   7. tag_process_rx_timeout() — 超时处理（决定重发还是进入下一轮）
+ * 【标签端 TWR 流程】
+ *   1. 发送 Poll → 2. 依次接收 A0~A3 的 Response → 3. 发送 Final → 4. 休眠
+ * 【状态机转换】
+ *   TA_INIT → TA_TXPOLL_WAIT_SEND → TA_TX_WAIT_CONF → TA_RX_WAIT_DATA
+ *   → TA_TXFINAL_WAIT_SEND → TA_TX_WAIT_CONF → TA_SLEEP_DONE → TA_TXE_WAIT
+ * ============================================================================
  */
 #include "compiler.h"
 #include "port.h"
@@ -755,7 +772,10 @@ int tag_app_run(instance_data_t *inst)
 /*
  * 函数名称：int tag_run(void)
  * 主要功能：
- * 标签主功能入口
+ * 【函数】tag_run — 标签主循环入口
+ * 【功能】在 while 循环中驱动标签状态机，直到当前测距周期完成
+ * 【调用时机】dw_main.c 主循环中每轮调用一次
+ * 【返回后】如果测距周期完成，设置下次唤醒时间和休眠参数
  */
 int tag_run(void)
 {

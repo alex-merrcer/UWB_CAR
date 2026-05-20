@@ -1,8 +1,25 @@
 /*
+ * ============================================================================
  * 文件名：instance_anch.c
- * 修改日期：2019年9月21日
- * 基站TWR程序
- * 
+ * ============================================================================
+ * 【文件功能】基站端 TWR 测距状态机，响应标签的测距请求
+ * 【在系统中的角色】
+ *   调用者：dw_main.c 主循环中的 anch_run()
+ *   调用：instance_common.c 的事件队列、DW1000 API
+ * 【核心函数】
+ *   1. anch_run()                    — 基站主循环入口，驱动状态机运行
+ *   2. anch_app_run()                — 状态机实现，处理 Poll/Final 消息
+ *   3. anch_prepare_anc2tag_response() — 打包 Response 消息（含上次 ToF）
+ *   4. anch_txresponse_or_rx_reenable() — 调度 Response 发送或重新使能接收
+ *   5. calc_tof()                    — DS-TWR ToF 计算核心公式
+ *   6. rx_ok_cb_anch()               — 接收成功回调（处理 Poll 和 Final）
+ * 【基站端 TWR 流程】
+ *   1. 接收 Tag 的 Poll → 2. 在分配的时隙发送 Response → 3. 接收 Tag 的 Final
+ *   4. 从 Final 中提取时间戳，用 DS-TWR 公式计算 ToF
+ * 【基站调度逻辑】
+ *   A0 先发 Response，然后 A1，然后 A2，最后 A3
+ *   每个基站的发送时间 = Poll 接收时间 + 固定延迟 × 基站序号
+ * ============================================================================
  */
 #include "compiler.h"
 #include "port.h"
@@ -579,9 +596,33 @@ int check_state_change(uint8 event)
 }
 
 /*
- * 函数名称：int32 calc_tof(uint8 *messageData, uint64 anchorRespTxTime, uint64 tagFinalRxTime, uint64 tagPollRxTime, uint8 shortAdd_idx)
- * 主要功能：
- * 根据时间戳计算TOF
+ * 【函数】calc_tof — DS-TWR 飞行时间计算核心
+ * 【功能】用双边双向测距（Double-Sided TWR）公式计算信号飞行时间
+ * 【DS-TWR 原理】
+ *   单边 TWR 的问题：Tag 和 Anchor 的时钟有偏差，导致 ToF 不准
+ *   DS-TWR 通过交叉乘法消除时钟偏差：
+ *
+ *   时间线：
+ *   Tag 发 Poll ────────────────────── Tag 收 Resp ──── Tag 发 Final ────
+ *                  │← Ra →│                │← Rb →│
+ *                  │← Da →│← Db →│
+ *   Anchor 收 Poll ──── Anchor 发 Resp ────────────── Anchor 收 Final
+ *
+ *   Ra = anchorRespRxTime - tagPollTxTime   （Tag 侧：Poll 发出到 Resp 收到）
+ *   Db = anchorRespTxTime - tagPollRxTime   （Anchor 侧：Poll 收到到 Resp 发出）
+ *   Rb = tagFinalRxTime - anchorRespTxTime  （Anchor 侧：Resp 发出到 Final 收到）
+ *   Da = tagFinalTxTime - anchorRespRxTime  （Tag 侧：Resp 收到到 Final 发出）
+ *
+ *   ToF = (Ra×Rb - Da×Db) / (Rb + Db + Ra + Da)
+ *
+ *   为什么这样能消除时钟偏差？因为 Ra×Rb 和 Da×Db 中的时钟偏差在相减时抵消了
+ * 【参数】
+ *   messageData    - Final 消息数据（包含 Poll TX 时间和各基站 Resp RX 时间）
+ *   anchorRespTxTime - 本基站发送 Response 的时间戳
+ *   tagFinalRxTime   - 本基站接收 Final 的时间戳
+ *   tagPollRxTime    - 本基站接收 Poll 的时间戳
+ *   shortAdd_idx     - 本基站在 Final 消息中的偏移索引
+ * 【返回】ToF 值（DW1000 时间单位），可通过 instance_calculate_rangefromTOF 转为距离
  */
 int32 calc_tof(uint8 *messageData, uint64 anchorRespTxTime, uint64 tagFinalRxTime, uint64 tagPollRxTime, uint8 shortAdd_idx)
 {
@@ -615,9 +656,13 @@ int32 calc_tof(uint8 *messageData, uint64 anchorRespTxTime, uint64 tagFinalRxTim
 }
 
 /*
- * 函数名称：int anch_app_run(instance_data_t *inst)
- * 主要功能：
- * 基站功能状态机入口
+ * 【函数】anch_app_run — 基站状态机主函数
+ * 【功能】处理基站端的 TWR 测距流程
+ * 【状态转换】
+ *   TA_INIT → TA_RXE_WAIT（等待 Poll）→ TA_RX_WAIT_DATA（收到 Poll）
+ *   → TA_TXRESPONSE_WAIT_SEND（准备 Response）→ TA_TX_WAIT_CONF
+ *   → TA_TXRESPONSE_SENT_RESPRX（等待 Final）→ TA_RX_WAIT_DATA（收到 Final）
+ *   → 计算 ToF → TA_RXE_WAIT（等待下一轮）
  */
 int anch_app_run(instance_data_t *inst)
 {

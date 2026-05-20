@@ -1,7 +1,29 @@
 /*
+ * ============================================================================
  * 文件名：dw_main.c
- * UWB 测距主程序入口
- * 移植自 HR-RTLS1 (STM32F1 HAL) -> STM32F4 标准库
+ * ============================================================================
+ * 【文件功能】UWB 测距系统主程序入口，串联所有模块实现完整的测距→定位→输出流程
+ * 【在系统中的角色】
+ *   本文件是整个 UWB 模块的"总指挥"，被 USER/main.c 调用
+ *   它将以下模块串联起来：
+ *   - DW1000 驱动（SPI 通信、中断处理）
+ *   - TWR 测距（instance_tag.c / instance_anch.c）
+ *   - 卡尔曼滤波（kalman.c）
+ *   - 三边定位（trilateration.c）
+ *   - CAN 总线输出（can.c）
+ * 【核心函数】
+ *   1. dw_main()              — 主循环入口，初始化后进入 while(1) 循环
+ *   2. inittestapplication()  — 初始化 DW1000（读取拨码开关、配置信道和角色）
+ *   3. addressconfigure()     — 根据拨码开关设置设备地址
+ *   4. decarangingmode()      — 根据拨码开关选择通信模式（信道+速率）
+ * 【主循环数据流（while(1)）】
+ *   1. tag_run() / anch_run()    → 驱动 TWR 状态机
+ *   2. instance_newrange()       → 检查是否有新的测距结果
+ *   3. kalman_filter()           → 对距离值做卡尔曼滤波（可选）
+ *   4. GetLocation()             → 三边定位计算标签坐标
+ *   5. CAN1_SendData(0x100)      → 通过 CAN 发送 4 个基站距离
+ *   6. CAN1_SendData(0x101)      → 通过 CAN 发送标签坐标
+ * ============================================================================
  */
 #include "compiler.h"
 #include "port.h"
@@ -97,6 +119,14 @@ sfConfig_t sfConfig[4] = {
     }
 };
 
+/*
+ * 【函数】addressconfigure
+ * 【功能】根据拨码开关配置设备的 16 位短地址
+ * 【参数】s1switch - 拨码开关状态，mode - TAG 或 ANCHOR
+ * 【地址规则】
+ *   - 基站地址 = 0x8000 | 设备编号（如 A0=0x8000, A1=0x8001）
+ *   - 标签地址 = 设备编号（如 T0=0x0000, T1=0x0001）
+ */
 void addressconfigure(uint8 s1switch, uint8 mode)
 {
     uint16 instAddress;
@@ -108,6 +138,11 @@ void addressconfigure(uint8 s1switch, uint8 mode)
     instance_set_16bit_address(instAddress);
 }
 
+/*
+ * 【函数】decarangingmode
+ * 【功能】根据拨码开关选择通信模式
+ * 【返回】0=CH2+110K, 1=CH5+110K, 2=CH2+6.8M, 3=CH5+6.8M
+ */
 int decarangingmode(uint8 s1switch)
 {
     int mode = 0;
@@ -116,6 +151,17 @@ int decarangingmode(uint8 s1switch)
     return mode;
 }
 
+/*
+ * 【函数】inittestapplication
+ * 【功能】初始化 DW1000 和测距应用
+ * 【步骤】
+ *   1. 读取 DW1000 设备 ID（验证芯片存在）
+ *   2. 判断角色（拨码开关决定 TAG 或 ANCHOR）
+ *   3. 调用 instance_init() 初始化 DW1000
+ *   4. 配置地址和通信模式
+ *   5. 调用 instance_config() 配置信道、速率、功率
+ * 【返回】设备 ID，失败返回 -1
+ */
 uint32 inittestapplication(uint8 s1switch)
 {
     uint32 devID;
@@ -252,9 +298,18 @@ int dw_main(void)
 #endif
     port_EnableEXT_IRQ();
 
+    /*
+     * ===== 主循环 =====
+     * 每轮循环做以下事情：
+     * 1. 喂看门狗
+     * 2. 运行 TWR 状态机（tag_run 或 anch_run）
+     * 3. 检查超时（如果发送后长时间没有响应，强制恢复）
+     * 4. 检查是否有新的测距结果
+     * 5. 如果有新结果：滤波 → 定位 → CAN 输出
+     */
     while (1)
     {
-        IWDG_Feed();
+        IWDG_Feed();  /* 喂独立看门狗，防止系统复位 */
 
         instance_data_t *inst = instance_get_local_structure_ptr();
         int monitor_local = inst->monitor;
@@ -279,6 +334,7 @@ int dw_main(void)
             inst->monitor = 0;
         }
 
+        /* 检查是否有新的测距结果 */
         rx = instance_newrange();
         if (rx != TOF_REPORT_NUL)
         {
@@ -339,15 +395,15 @@ int dw_main(void)
 
                 if (s1switch & SWS1_KAM_MODE)
                 {
-                    if (ANC_DIST[0] > 0) { if (A0_count > 20) ANC_DIST[0] = kalman_filter(ANC_DIST[0], 0, taddr); else kalman_filter(ANC_DIST[0], 0, taddr); }
-                    if (ANC_DIST[1] > 0) { if (A1_count > 20) ANC_DIST[1] = kalman_filter(ANC_DIST[1], 1, taddr); else kalman_filter(ANC_DIST[1], 1, taddr); }
-                    if (ANC_DIST[2] > 0) { if (A2_count > 20) ANC_DIST[2] = kalman_filter(ANC_DIST[2], 2, taddr); else kalman_filter(ANC_DIST[2], 2, taddr); }
-                    if (ANC_DIST[3] > 0) { if (A3_count > 20) ANC_DIST[3] = kalman_filter(ANC_DIST[3], 3, taddr); else kalman_filter(ANC_DIST[3], 3, taddr); }
+                    if (ANC_DIST[0] > 0) { if (A0_count > 20) ANC_DIST[0] = kalman_filter(ANC_DIST[0], 0); else kalman_filter(ANC_DIST[0], 0); }
+                    if (ANC_DIST[1] > 0) { if (A1_count > 20) ANC_DIST[1] = kalman_filter(ANC_DIST[1], 1); else kalman_filter(ANC_DIST[1], 1); }
+                    if (ANC_DIST[2] > 0) { if (A2_count > 20) ANC_DIST[2] = kalman_filter(ANC_DIST[2], 2); else kalman_filter(ANC_DIST[2], 2); }
+                    if (ANC_DIST[3] > 0) { if (A3_count > 20) ANC_DIST[3] = kalman_filter(ANC_DIST[3], 3); else kalman_filter(ANC_DIST[3], 3); }
 #if (MAX_ANCHOR_LIST_SIZE == 8)
-                    if (ANC_DIST[4] > 0) { if (A4_count > 20) ANC_DIST[4] = kalman_filter(ANC_DIST[4], 4, taddr); else kalman_filter(ANC_DIST[4], 4, taddr); }
-                    if (ANC_DIST[5] > 0) { if (A5_count > 20) ANC_DIST[5] = kalman_filter(ANC_DIST[5], 5, taddr); else kalman_filter(ANC_DIST[5], 5, taddr); }
-                    if (ANC_DIST[6] > 0) { if (A6_count > 20) ANC_DIST[6] = kalman_filter(ANC_DIST[6], 6, taddr); else kalman_filter(ANC_DIST[6], 6, taddr); }
-                    if (ANC_DIST[7] > 0) { if (A7_count > 20) ANC_DIST[7] = kalman_filter(ANC_DIST[7], 7, taddr); else kalman_filter(ANC_DIST[7], 7, taddr); }
+                    if (ANC_DIST[4] > 0) { if (A4_count > 20) ANC_DIST[4] = kalman_filter(ANC_DIST[4], 4); else kalman_filter(ANC_DIST[4], 4); }
+                    if (ANC_DIST[5] > 0) { if (A5_count > 20) ANC_DIST[5] = kalman_filter(ANC_DIST[5], 5); else kalman_filter(ANC_DIST[5], 5); }
+                    if (ANC_DIST[6] > 0) { if (A6_count > 20) ANC_DIST[6] = kalman_filter(ANC_DIST[6], 6); else kalman_filter(ANC_DIST[6], 6); }
+                    if (ANC_DIST[7] > 0) { if (A7_count > 20) ANC_DIST[7] = kalman_filter(ANC_DIST[7], 7); else kalman_filter(ANC_DIST[7], 7); }
 #endif
                 }
 
@@ -378,10 +434,17 @@ int dw_main(void)
                 }
 
 #if (MAX_ANCHOR_LIST_SIZE == 4)
+                /*
+                 * ===== CAN 总线输出 =====
+                 * 只有标签端才发送 CAN 数据（基站不需要）
+                 * 发送两帧 CAN 数据：
+                 *   帧 1 (ID=0x100)：4 个基站的距离值（各 2 字节 int16，单位 mm）
+                 *   帧 2 (ID=0x101)：标签坐标 + 解算状态
+                 */
                 if ((instance_mode == TAG) && (!((MAX_TAG_110K == 1) || (MAX_TAG_68M == 1))))
                 {
                     uint8_t can_buf[8];
-                    /* Frame 1: distances A0, A1 (2 bytes each) + valid + tag_addr */
+                    /* Frame 1 (ID=0x100)：4 个基站的距离值 */
                     can_buf[0] = (ANC_DIST[0] >> 8) & 0xFF;
                     can_buf[1] = ANC_DIST[0] & 0xFF;
                     can_buf[2] = (ANC_DIST[1] >> 8) & 0xFF;
@@ -392,7 +455,7 @@ int dw_main(void)
                     can_buf[7] = ANC_DIST[3] & 0xFF;
                     CAN1_SendData(CAN_ID_UWB_DIST, can_buf, 8);
 
-                    /* Frame 2: location x, y as int16 (cm), byte6 flags, byte7 seq */
+                    /* Frame 2 (ID=0x101)：标签坐标 + 解算状态 */
                     can_buf[0] = taddr;
                     can_buf[1] = valid;
                     int16_t loc_x = 0;
